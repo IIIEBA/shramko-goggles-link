@@ -42,8 +42,14 @@ ADB_ENV = dict(os.environ, ADB_MDNS='0')
 
 
 def find_adb(explicit=None):
-    for c in [explicit, os.environ.get('SHRAMKO_ADB'), bundled_exe('adb.exe'),
-              r'C:\dev\_tools\platform-tools\adb.exe', 'adb']:
+    cands = [explicit, os.environ.get('SHRAMKO_ADB')]
+    if os.name == 'nt':
+        cands += [bundled_exe('adb.exe'), r'C:\dev\_tools\platform-tools\adb.exe']
+    else:
+        cands += [bundled_exe('adb'), '/opt/homebrew/bin/adb', '/usr/local/bin/adb',
+                  os.path.expanduser('~/platform-tools/adb'), '/usr/bin/adb']
+    cands += ['adb']
+    for c in cands:
         if not c:
             continue
         try:
@@ -51,7 +57,9 @@ def find_adb(explicit=None):
             return c
         except (OSError, subprocess.CalledProcessError):
             continue
-    raise SystemExit('adb not found; set SHRAMKO_ADB or install platform-tools')
+    hint = ('install it with Homebrew:  brew install android-platform-tools' if os.name != 'nt'
+            else 'install platform-tools')
+    raise SystemExit('adb not found; set SHRAMKO_ADB or %s' % hint)
 
 
 class Adb:

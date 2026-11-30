@@ -16,7 +16,7 @@
 
 [![Shramko Goggles Link demo: the Windows desktop inside DJI Goggles 3 over USB](https://img.youtube.com/vi/kaMC9F0RkKg/maxresdefault.jpg)](https://youtu.be/kaMC9F0RkKg)
 
-> **Status (2026-11-29, v1.2.0):** verified working **live on DJI Goggles 3** — the PC monitor shows inside the goggles over USB at ~100 fps, 1080p, with 100 Hz head tracking. The **DJI Goggles Integra / Goggles 2** path is designed but **not built or tested yet — planned / in progress**, never claim it works. Requires only **Windows 10/11 64-bit**: any graphics card (NVIDIA, AMD or Intel encode in hardware, otherwise the processor does) and **no DJI software**. The download is one file named with its version, `ShramkoGogglesLink-Setup-1.2.0.exe`. Details in [docs/STATUS.md](docs/STATUS.md).
+> **Status (2026-11-30, v1.3.0 source / v1.2.0 installer):** verified working **live on DJI Goggles 3 on Windows** — the PC monitor shows inside the goggles over USB at ~100 fps, 1080p, with 100 Hz head tracking. On Windows it requires only **Windows 10/11 64-bit**: any graphics card (NVIDIA, AMD or Intel encode in hardware, otherwise the processor does) and **no DJI software**; the download is one file named with its version, `ShramkoGogglesLink-Setup-1.2.0.exe`. **macOS (v1.3):** the same launcher now runs from source on a Mac (AVFoundation capture, Apple VideoToolbox or x264, libusb over USB) — **written but not yet verified on Mac hardware**; the software-encoder stream is byte-identical to the verified Windows one. The **DJI Goggles Integra / Goggles 2** path is designed but **not built or tested yet — planned / in progress**, never claim it works. Details in [docs/STATUS.md](docs/STATUS.md).
 
 ---
 
@@ -45,8 +45,9 @@ DJI goggles have no HDMI input, so you normally cannot show a computer monitor i
 
 | Requirement | Needed | Notes |
 |---|---|---|
-| Windows 10/11, 64-bit | Yes | |
-| Graphics card | Any | tried in order: NVIDIA (`h264_nvenc`), AMD (`h264_amf`), Intel (`h264_qsv`), then the processor (`libx264`, 60 fps). Tested live: NVIDIA and processor-only; AMD and Intel not yet tried on real hardware |
+| Windows 10/11, 64-bit | Yes (Windows) | the verified platform; the one-click installer |
+| macOS | From source | v1.3 runs on a Mac via `python3 shramko_goggles_link.py` with `ffmpeg`, `android-platform-tools` and `libusb` from Homebrew and `pyusb` from pip. Written, **not yet verified on Mac hardware** — see [docs/STATUS.md](docs/STATUS.md). Needs the Screen Recording permission on first run |
+| Graphics card | Any | Windows tries NVIDIA (`h264_nvenc`), AMD (`h264_amf`), Intel (`h264_qsv`), then the processor (`libx264`, 60 fps); macOS tries Apple VideoToolbox (`h264_videotoolbox`) then the processor. Tested live: NVIDIA and processor-only; AMD, Intel and VideoToolbox not yet tried on real hardware |
 | DJI Assistant 2 | No | works with its old driver (`libusb0_dji`), its new one (`libusb0_device`, Assistant from Aug 2023 on) and without it: then Windows' own WinUSB driver is bound to the goggles on the first run. An open DJI Assistant 2 is closed automatically, because it keeps the goggles to itself |
 | **DJI Goggles 3** | **Verified** | the only goggles tested working live today |
 | DJI Goggles Integra / Goggles 2 | Planned | path designed (DJI Virtual Flight), not built or tested yet |
@@ -71,7 +72,17 @@ bash goggles-mods/build.sh
 python shramko_goggles_link.py
 ```
 
-The launcher detects the goggles, enables the temporary USB-debug path, installs the receiver and starts streaming. Full agent/developer walkthrough: [AGENT_SETUP.md](AGENT_SETUP.md). You can check the Windows sender on its own, without goggles, with `python eyepiece-pc/selftest.py`.
+On **macOS** (v1.3, from source), install the three tools the launcher shells out to first, then run the same launcher:
+
+```bash
+brew install ffmpeg android-platform-tools libusb
+pip3 install pyusb
+python3 shramko_goggles_link.py
+```
+
+macOS asks for the **Screen Recording** permission the first time (System Settings → Privacy & Security → Screen Recording); grant it and run again. The macOS path is written but not yet verified on Mac hardware — see [docs/STATUS.md](docs/STATUS.md).
+
+The launcher detects the goggles, enables the temporary USB-debug path, installs the receiver and starts streaming. Full agent/developer walkthrough: [AGENT_SETUP.md](AGENT_SETUP.md). You can check the sender on its own, without goggles, with `python eyepiece-pc/selftest.py` (Windows) or `python3 eyepiece-pc/selftest.py` (macOS/Linux).
 
 **Reset:** everything on the goggles is temporary — **reboot the goggles (power off / on) and they return to stock.** Nothing is written to `/system`.
 
