@@ -151,17 +151,13 @@ def avfoundation_screen(ffmpeg, display):
         r = subprocess.run([ffmpeg, '-hide_banner', '-f', 'avfoundation', '-list_devices', 'true', '-i', ''],
                            capture_output=True, text=True, timeout=15, creationflags=NO_WINDOW)
         text = (r.stderr or '') + (r.stdout or '')
-        idx = None
+        # Match the requested display exactly. If it is not listed, keep the name
+        # 'Capture screen N' so ffmpeg fails cleanly on an invalid display instead of
+        # silently grabbing a different (possibly private) screen.
         for m in re.finditer(r'\[(\d+)\]\s+Capture screen (\d+)', text):
             if int(m.group(2)) == display:
-                idx = m.group(1)
+                spec = m.group(1)
                 break
-        if idx is None:
-            m = re.search(r'\[(\d+)\]\s+Capture screen', text)
-            if m:
-                idx = m.group(1)
-        if idx is not None:
-            spec = idx
     except (OSError, subprocess.TimeoutExpired):
         pass
     _AVF_SCREEN[display] = spec

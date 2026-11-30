@@ -196,7 +196,8 @@ def selfcheck():
             print('INFO  goggles: not connected right now (connect them and run the program)')
         except BaseException as e:  # noqa: BLE001
             if _usb_stack_missing(e):
-                print('INFO  USB access not set up - install it with: pip3 install pyusb && brew install libusb')
+                ok = False      # a missing USB stack is a failed prerequisite, not a runtime state
+                print('FAIL  USB access not set up - install it with: pip3 install pyusb && brew install libusb')
             else:
                 print('INFO  goggles USB: %s' % e)
     print('selfcheck: %s' % ('PASS' if ok else 'FAIL'))
