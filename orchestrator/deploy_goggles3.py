@@ -226,7 +226,44 @@ def selinux_permissive(adb, wait_s=30.0, log=print):
     return False
 
 
+PUSHED = ['natartos_loader.so'] + MODS + ['eyepiece_bridge', 'inject.sh']
+
+
+def verify_dist(dist=None):
+    """Check every file that goes into the goggles against SHA256SUMS.txt. Raises SystemExit.
+
+    These files run as root inside the goggles, so nothing is pushed unless each one is listed
+    in the manifest and matches it byte for byte. This catches a damaged download, a half-updated
+    checkout or one swapped file; it cannot catch someone who replaced the manifest as well.
+    """
+    import hashlib
+    dist = Path(dist or DIST)
+    manifest = dist / 'SHA256SUMS.txt'
+    try:
+        lines = manifest.read_text(encoding='utf-8').splitlines()
+    except OSError as e:
+        raise SystemExit('the receiver files cannot be checked: %s is not readable (%s)' % (manifest, e))
+    want = {}
+    for ln in lines:
+        parts = ln.split()
+        if len(parts) == 2 and len(parts[0]) == 64:
+            want[parts[1].lstrip('*')] = parts[0].lower()
+    for name in PUSHED:
+        if name not in want:
+            raise SystemExit('the receiver file %s is not listed in SHA256SUMS.txt - nothing was sent '
+                             'to the goggles' % name)
+        try:
+            got = hashlib.sha256((dist / name).read_bytes()).hexdigest()
+        except OSError as e:
+            raise SystemExit('the receiver file %s is missing or unreadable (%s)' % (name, e))
+        if got != want[name]:
+            raise SystemExit('the receiver file %s does not match SHA256SUMS.txt (it is damaged or was '
+                             'changed) - nothing was sent to the goggles' % name)
+
+
 def deploy(adb, log=print):
+    verify_dist()
+    log('      receiver files match SHA256SUMS.txt')
     log('[1/6] SELinux permissive...')
     if not selinux_permissive(adb, log=log):
         raise SystemExit('this goggles firmware is not supported yet (its protection could not be '
