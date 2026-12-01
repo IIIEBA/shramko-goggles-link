@@ -119,13 +119,15 @@ def _encoder_args(encoder, fps, mbit, keyframe_s):
                  '-low_delay_brc', '1', '-profile:v', 'high'] + rate +
                 ['-bf', '0', '-refs', '1', '-forced_idr', '1', '-aud', '1', '-idr_interval', '0'] + gop)
     if encoder == 'h264_videotoolbox':
-        # Apple's hardware encoder. It has no -aud / -refs options, so the access unit delimiters
-        # the goggles' stream needs are inserted afterwards by the h264_metadata bitstream filter,
-        # and the single-reference / no-B-frame shape is requested with the generic options that
-        # VideoToolbox honours. CAVLC (-coder vlc) matches x264's ultrafast/zerolatency output.
+        # Apple's hardware encoder. It has no -aud option, so the access unit delimiters the
+        # goggles' stream needs are inserted afterwards by the h264_metadata bitstream filter.
+        # The goggles' decoder wants exactly one reference frame and no B-frames: -bf 0 and
+        # -max_ref_frames 1 request that (max_ref_frames needs FFmpeg 6.1+; on older FFmpeg this
+        # encoder fails to start and the launcher falls back to libx264 by itself). CAVLC
+        # (-coder vlc) matches x264's ultrafast/zerolatency output.
         return (['-c:v', 'h264_videotoolbox', '-realtime', '1', '-allow_sw', '1', '-coder', 'vlc',
                  '-profile:v', 'high', '-level', '5.1'] + rate +
-                ['-bf', '0'] + gop + ['-bsf:v', 'h264_metadata=aud=insert'])
+                ['-bf', '0', '-max_ref_frames', '1'] + gop + ['-bsf:v', 'h264_metadata=aud=insert'])
     if encoder == 'libx264':
         x264 = ('aud=1:keyint=%d:min-keyint=%d:scenecut=0:ref=1:bframes=0:nal-hrd=cbr:force-cfr=1:'
                 'repeat-headers=1' % (period, period))

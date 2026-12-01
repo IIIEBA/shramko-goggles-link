@@ -261,6 +261,31 @@ def verify_dist(dist=None):
                              'changed) - nothing was sent to the goggles' % name)
 
 
+def already_deployed(adb):
+    """True if the receiver bridge is already listening in the goggles, so the slow 6-step
+    deploy can be skipped and streaming can start again in a second or two."""
+    try:
+        if not adb.online():
+            return False
+        return '0100007F:A5B4' in (adb.shell('cat /proc/net/tcp 2>/dev/null') or '')  # 127.0.0.1:42420
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def restore_goggles(adb, log=print):
+    """Tell the goggles' overlay to drop our frames and repaint their normal view.
+
+    The overlay watches for /data/local/tmp/fb_stop; touching it makes it clean up and restart
+    dji_glasses, so the goggles return to normal without a reboot. Without this they hold the
+    last streamed frame, frozen - which also matters for the OLED panels.
+    """
+    try:
+        adb.shell('touch /data/local/tmp/fb_stop')
+        log('goggles returned to their normal view')
+    except Exception as e:  # noqa: BLE001
+        log('could not restore the goggles (%s); power them off and on to clear a frozen frame' % e)
+
+
 def deploy(adb, log=print):
     verify_dist()
     log('      receiver files match SHA256SUMS.txt')
