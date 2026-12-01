@@ -1,13 +1,15 @@
 # Status
 
-Updated: 2026-11-29, version 1.2.0.
+Updated: 2026-11-30, version 1.3.0 (source). The published installer is still the Windows `ShramkoGogglesLink-Setup-1.2.0.exe`.
 
 ## In short
 
-**Works today on DJI Goggles 3:** the PC screen shows inside the goggles over the USB cable, 1080p, about 100 frames per second on a graphics-card encoder (60 on the processor), with head tracking forwarded to opentrack. One file, `ShramkoGogglesLink-Setup-1.2.0.exe`, does everything and needs nothing else installed.
+**Works today on DJI Goggles 3 (Windows, verified live):** the PC screen shows inside the goggles over the USB cable, 1080p, about 100 frames per second on a graphics-card encoder (60 on the processor), with head tracking forwarded to opentrack. One file, `ShramkoGogglesLink-Setup-1.2.0.exe`, does everything and needs nothing else installed.
 
 - Download (e-mail gate): https://drony-bydgoszcz.flyreelstudio.eu/en/dji-goggles/
 - 35 s demo: https://youtu.be/kaMC9F0RkKg
+
+**macOS (1.3.0, written, not yet verified on a Mac):** the same program runs from source on macOS. See [the macOS section below](#macos-13-written-not-yet-live-tested) for exactly what is and is not proven.
 
 **DJI Goggles Integra / Goggles 2:** the path is designed (see [ARCHITECTURE.md](ARCHITECTURE.md)) but not built or tested yet.
 
@@ -55,6 +57,26 @@ Tested on 1.1.0 the same day and **not repeated on 1.2.0** (they need administra
 
 The messages for states that cannot be produced on a desk are checked with made-up USB pictures: `python scripts/simulate_waiting.py` (nothing on USB, a device Windows cannot identify, a drone instead of goggles, goggles charging and silent, goggles appearing late, no driver, interfaces not attached yet).
 
+## macOS (1.3, written, not yet live-tested)
+
+Version 1.3.0 makes the one launcher run on macOS as well, from source (`python3 shramko_goggles_link.py`). Only the three machine-specific layers differ from the verified Windows path; the protocol, the DUML enable flow, the Annex-B splitting and the on-goggles deploy are the same code.
+
+| Layer | Windows (verified) | macOS (1.3) |
+|---|---|---|
+| USB to the goggles | WinUSB / libusb0 via PnP, driver binding on first run | libusb directly (`brew install libusb`), no driver step |
+| Screen capture | Desktop Duplication (ddagrab) / GDI | AVFoundation screen capture |
+| Encoder | NVIDIA / AMD / Intel, then x264 | Apple VideoToolbox, then x264 |
+
+What this means for trust:
+
+- **The software encoder path (x264) is proven by equivalence.** The x264 settings are byte-for-byte the same on both operating systems, so the H.264 stream the goggles receive is identical to the one verified live on Windows (x264, 60 fps, 0 frames dropped by the goggles). The cross-platform loopback self-test (`python3 eyepiece-pc/selftest.py --source test`) passes on non-Windows: 1920×1080, one reference frame, no B-frames, keyframe flags matching IDRs, access-unit splitting intact.
+- **VideoToolbox (Apple hardware) is written but unproven.** It has no `-aud`/`-refs` options, so the access unit delimiters the goggles need are inserted with the `h264_metadata` bitstream filter and the single-reference / no-B-frame shape is requested with generic options. Whether a real Mac's VideoToolbox honours all of that, and whether its `frame_num` width suits the goggles' decoder, has to be checked on live goggles with `scripts/roundtrip_frame.py`. If it is wrong, the launcher falls back to x264 by itself (same automatic blind-frame fallback as the AMD/Intel encoders on Windows).
+- **USB over libusb is written but unproven on a Mac.** The non-Windows libusb path already existed for model detection; the enable / service-mode flow now drives it end to end. Not run against goggles on a Mac yet. If macOS has attached its own driver to the goggles' control interface, `libusb_claim_interface` could fail — not seen, but not ruled out.
+- **AVFoundation screen capture needs the Screen Recording permission** (System Settings → Privacy & Security → Screen Recording) the first time; until it is granted, ffmpeg captures a black screen and the launcher moves on looking for a working pipeline. Not yet confirmed on hardware.
+- Prerequisites on a Mac: `brew install ffmpeg android-platform-tools libusb` and `pip3 install pyusb`. ffmpeg and adb are also honoured via `$SHRAMKO_FFMPEG` / `$SHRAMKO_ADB`.
+
+No macOS installer is built — the PyInstaller spec is Windows-only. macOS is run from source.
+
 ## Not tested, said plainly
 
 - The cable was not pulled by hand and the power button was not pressed by hand in the 1.2.0 runs: the goggles were taken off USB, put into host role and restarted from inside (root shell). What a hand does was seen once, by accident, in the night described above.
@@ -74,7 +96,7 @@ Goggles: service mode (ADB, root) and SELinux permissive last until the goggles 
 
 1. Integra / Goggles 2 path (goggles-bridge).
 2. Latency measured end to end (not measured; do not quote a number).
-3. macOS, Linux.
+3. macOS on real goggles (the code is written in 1.3 — see the macOS section above — but not yet verified on a Mac with goggles); Linux desktop capture.
 4. Code signing of the installer (Windows SmartScreen shows "unknown publisher": More info, Run anyway).
 
 ## Build

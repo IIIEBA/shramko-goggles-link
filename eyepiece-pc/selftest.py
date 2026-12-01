@@ -71,7 +71,8 @@ class FakeReceiver(threading.Thread):
 
 
 def probe(ffmpeg, path):
-    ffprobe = str(Path(ffmpeg).with_name('ffprobe.exe'))
+    import os
+    ffprobe = str(Path(ffmpeg).with_name('ffprobe.exe' if os.name == 'nt' else 'ffprobe'))
     if Path(ffprobe).is_file():
         r = subprocess.run([ffprobe, '-v', 'error', '-select_streams', 'v:0', '-count_frames',
                             '-show_entries', 'stream=codec_name,profile,width,height,refs,has_b_frames,nb_read_frames',
@@ -89,15 +90,18 @@ def main():
     p.add_argument('--source', default='test', choices=('test', 'desktop'))
     p.add_argument('--frames', type=int, default=300)
     p.add_argument('--fps', type=int, default=100)
+    p.add_argument('--encoder', default='libx264', choices=eyepiece_pc.ENCODERS,
+                   help='default libx264 so the protocol test is deterministic on every OS')
     a = p.parse_args()
     out = HERE.parent / 'work' / 'selftest.h264'
     out.parent.mkdir(parents=True, exist_ok=True)
     rx = FakeReceiver(out)
     rx.start()
-    stats = eyepiece_pc.run(argparse.Namespace(
-        host='127.0.0.1', port=rx.port, source=a.source, display=0, fps=a.fps, mbit=40,
-        keyframe_seconds=1, frames=a.frames, headtrack=False, opentrack_port=0,
-        ffmpeg=None, quiet=True))
+    # Build args through the real parser so every field the sender reads is present and default.
+    args = eyepiece_pc.parse_args(['--source', a.source, '--frames', str(a.frames), '--fps', str(a.fps),
+                                   '--port', str(rx.port), '--encoder', a.encoder,
+                                   '--opentrack-port', '0', '--quiet'])
+    stats = eyepiece_pc.run(args)
     rx.join(timeout=10)
     r = rx.result
     pr = probe(eyepiece_pc.find_ffmpeg(), out)

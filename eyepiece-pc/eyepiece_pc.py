@@ -1,12 +1,15 @@
-"""eyepiece-pc: stream the Windows desktop into DJI Goggles 3 (Eyepiece receiver).
+"""eyepiece-pc: stream the PC desktop into DJI Goggles 3 (Eyepiece receiver).
 
 Screen capture -> H.264 1080p -> Annex-B access units -> Eyepiece protocol over TCP
 (adb-forwarded to the goggles). Head pose coming back is forwarded to opentrack (UDP 4242).
 
-It works on any PC, not only on the one it was written on:
-  - the encoder is picked by trying them for real: NVIDIA (h264_nvenc), AMD (h264_amf),
-    Intel (h264_qsv), then software x264 which needs no particular graphics card;
-  - the screen grabber is picked the same way: Desktop Duplication (ddagrab), then GDI;
+It works on any PC, not only on the one it was written on, and on both Windows and macOS:
+  - the encoder is picked by trying them for real. On Windows: NVIDIA (h264_nvenc),
+    AMD (h264_amf), Intel (h264_qsv), then software x264. On macOS: Apple hardware
+    (h264_videotoolbox), then software x264. x264 needs no particular graphics card and
+    produces the exact same bitstream the goggles are known to accept on either OS;
+  - the screen grabber is picked the same way: on Windows Desktop Duplication (ddagrab)
+    then GDI; on macOS AVFoundation screen capture;
   - a choice only counts once the goggles report frames on their display; if they do not,
     the next encoder is tried;
   - when the capture stops (resolution change, a game taking the screen, the lock screen)
@@ -15,12 +18,13 @@ It works on any PC, not only on the one it was written on:
 Usage:
     python eyepiece_pc.py                      # desktop -> 127.0.0.1:42420
     python eyepiece_pc.py --source test        # synthetic moving pattern
-    python eyepiece_pc.py --encoder libx264 --capture gdigrab
+    python eyepiece_pc.py --encoder libx264    # force the software encoder
 
 Part of Shramko Goggles Link (AGPL-3.0-or-later).
 """
 import argparse
 import os
+import re
 import shutil
 import socket
 import struct
@@ -37,17 +41,40 @@ from annexb import AccessUnitSplitter, is_idr  # noqa: E402
 from _paths import bundled_exe  # noqa: E402
 
 WIDTH, HEIGHT = 1920, 1080
-ENCODERS = ['h264_nvenc', 'h264_amf', 'h264_qsv', 'libx264']
-ENCODER_NAMES = {'h264_nvenc': 'NVIDIA', 'h264_amf': 'AMD', 'h264_qsv': 'Intel', 'libx264': 'processor (x264)'}
-CAPTURES = ['ddagrab', 'gdigrab']
+IS_MAC = sys.platform == 'darwin'
+IS_WIN = os.name == 'nt'
+
+# Which encoders and screen grabbers to try, in order, per OS. x264 is last everywhere: it is
+# the software fallback and the reference stream (bit-for-bit the same the goggles accept on
+# Windows), so it closes the list on every platform.
+if IS_MAC:
+    ENCODERS = ['h264_videotoolbox', 'libx264']
+    CAPTURES = ['avfoundation']
+elif IS_WIN:
+    ENCODERS = ['h264_nvenc', 'h264_amf', 'h264_qsv', 'libx264']
+    CAPTURES = ['ddagrab', 'gdigrab']
+else:                      # Linux and others: software path only (used by the loopback self-test)
+    ENCODERS = ['h264_nvenc', 'libx264']
+    CAPTURES = ['x11grab']
+ENCODER_NAMES = {'h264_nvenc': 'NVIDIA', 'h264_amf': 'AMD', 'h264_qsv': 'Intel',
+                 'h264_videotoolbox': 'Apple (VideoToolbox)', 'libx264': 'processor (x264)'}
 SOFTWARE_FPS = 60          # x264 on the processor: 60 frames per second is what most PCs keep up with
-FFMPEG_CANDIDATES = [
-    bundled_exe('ffmpeg.exe'),        # frozen build: ffmpeg.exe next to the app; None in dev
-    os.environ.get('SHRAMKO_FFMPEG', ''),
-    r'C:\Program Files\Shutter Encoder\Library\ffmpeg.exe',
-    r'C:\ffmpeg\bin\ffmpeg.exe',
-]
-NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+if IS_WIN:
+    FFMPEG_CANDIDATES = [
+        bundled_exe('ffmpeg.exe'),        # frozen build: ffmpeg.exe next to the app; None in dev
+        os.environ.get('SHRAMKO_FFMPEG', ''),
+        r'C:\Program Files\Shutter Encoder\Library\ffmpeg.exe',
+        r'C:\ffmpeg\bin\ffmpeg.exe',
+    ]
+else:
+    FFMPEG_CANDIDATES = [
+        bundled_exe('ffmpeg'),            # frozen build: ffmpeg next to the app; None in dev
+        os.environ.get('SHRAMKO_FFMPEG', ''),
+        '/opt/homebrew/bin/ffmpeg',       # Homebrew on Apple Silicon
+        '/usr/local/bin/ffmpeg',          # Homebrew on Intel Macs
+        '/usr/bin/ffmpeg',
+    ]
+NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)   # 0 (no flag) off Windows
 
 
 class StreamError(RuntimeError):
@@ -91,12 +118,50 @@ def _encoder_args(encoder, fps, mbit, keyframe_s):
         return (['-c:v', 'h264_qsv', '-preset', 'veryfast', '-async_depth', '1', '-look_ahead', '0',
                  '-low_delay_brc', '1', '-profile:v', 'high'] + rate +
                 ['-bf', '0', '-refs', '1', '-forced_idr', '1', '-aud', '1', '-idr_interval', '0'] + gop)
+    if encoder == 'h264_videotoolbox':
+        # Apple's hardware encoder. It has no -aud / -refs options, so the access unit delimiters
+        # the goggles' stream needs are inserted afterwards by the h264_metadata bitstream filter,
+        # and the single-reference / no-B-frame shape is requested with the generic options that
+        # VideoToolbox honours. CAVLC (-coder vlc) matches x264's ultrafast/zerolatency output.
+        return (['-c:v', 'h264_videotoolbox', '-realtime', '1', '-allow_sw', '1', '-coder', 'vlc',
+                 '-profile:v', 'high', '-level', '5.1'] + rate +
+                ['-bf', '0'] + gop + ['-bsf:v', 'h264_metadata=aud=insert'])
     if encoder == 'libx264':
         x264 = ('aud=1:keyint=%d:min-keyint=%d:scenecut=0:ref=1:bframes=0:nal-hrd=cbr:force-cfr=1:'
                 'repeat-headers=1' % (period, period))
         return (['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p',
                  '-profile:v', 'high', '-level:v', '5.1'] + rate + ['-x264-params', x264] + gop)
     raise ValueError('unknown encoder %r' % encoder)
+
+
+_AVF_SCREEN = {}
+
+
+def avfoundation_screen(ffmpeg, display):
+    """AVFoundation input spec for the screen `display` (0-based).
+
+    Cameras are listed before screens, so screen 0 is not device index 0. The index is read
+    from `ffmpeg -f avfoundation -list_devices true`; if that cannot be parsed, the device name
+    'Capture screen N' is used instead (ffmpeg matches input devices by name too).
+    """
+    if display in _AVF_SCREEN:
+        return _AVF_SCREEN[display]
+    spec = 'Capture screen %d' % display
+    try:
+        r = subprocess.run([ffmpeg, '-hide_banner', '-f', 'avfoundation', '-list_devices', 'true', '-i', ''],
+                           capture_output=True, text=True, timeout=15, creationflags=NO_WINDOW)
+        text = (r.stderr or '') + (r.stdout or '')
+        # Match the requested display exactly. If it is not listed, keep the name
+        # 'Capture screen N' so ffmpeg fails cleanly on an invalid display instead of
+        # silently grabbing a different (possibly private) screen.
+        for m in re.finditer(r'\[(\d+)\]\s+Capture screen (\d+)', text):
+            if int(m.group(2)) == display:
+                spec = m.group(1)
+                break
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    _AVF_SCREEN[display] = spec
+    return spec
 
 
 def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
@@ -110,6 +175,14 @@ def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
                 '-vf', 'format=nv12']
     elif capture == 'gdigrab':
         cmd += ['-f', 'gdigrab', '-framerate', str(fps), '-draw_mouse', '1', '-i', 'desktop', '-vf', fit]
+    elif capture == 'avfoundation':
+        # macOS screen capture. The device index for a screen is not fixed (cameras come first in
+        # the list), so it is resolved from the device listing; audio is left off (":none").
+        cmd += ['-f', 'avfoundation', '-capture_cursor', '1', '-framerate', str(fps),
+                '-i', '%s:none' % avfoundation_screen(ffmpeg, display), '-vf', fit]
+    elif capture == 'x11grab':
+        cmd += ['-f', 'x11grab', '-framerate', str(fps), '-draw_mouse', '1',
+                '-i', os.environ.get('DISPLAY', ':0'), '-vf', fit]
     else:
         cmd += ['-f', 'lavfi', '-i', 'ddagrab=output_idx=%d:framerate=%d:draw_mouse=1' % (display, fps),
                 '-vf', 'hwdownload,format=bgra,' + fit]

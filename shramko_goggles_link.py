@@ -1,17 +1,19 @@
 """Shramko Goggles Link - one launcher: plug in the goggles, see your monitor.
 
-Run it and it does the rest, whatever the PC looks like:
+Runs on Windows and macOS. Run it and it does the rest, whatever the computer looks like:
 
   1. waits for DJI Goggles 3 on USB (no need to start it in any particular order);
-  2. reaches the goggles through whichever USB driver the PC already has - DJI Assistant 2
-     old or new - and on a PC with no DJI software at all it binds Windows' own WinUSB
-     driver by itself (one Windows confirmation, first run only);
+  2. reaches the goggles over USB. On Windows through whichever driver the PC already has
+     (DJI Assistant 2 old or new), or, with no DJI software at all, by binding Windows' own
+     WinUSB driver (one confirmation, first run only). On macOS directly through libusb;
   3. closes DJI Assistant 2 if it is open, because it keeps the goggles to itself;
   4. turns on the goggles' service mode (temporary, gone after a power cycle), installs the
      receiver and starts streaming the desktop;
-  5. picks an encoder that works on this PC (NVIDIA, AMD, Intel or the processor) and only
-     says "ready" once the goggles report frames on their display;
-  6. keeps a log of every run in %LOCALAPPDATA%\\ShramkoGogglesLink\\logs.
+  5. picks an encoder that works on this computer (Windows: NVIDIA, AMD, Intel or the
+     processor; macOS: Apple VideoToolbox or the processor) and only says "ready" once the
+     goggles report frames on their display;
+  6. keeps a log of every run (Windows: %LOCALAPPDATA%\\ShramkoGogglesLink\\logs;
+     macOS: ~/Library/Logs/ShramkoGogglesLink).
 
     python shramko_goggles_link.py            # the normal run
     python shramko_goggles_link.py --selfcheck
@@ -25,7 +27,7 @@ import sys
 import time
 from pathlib import Path
 
-__version__ = '1.2.0'
+__version__ = '1.3.0'
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / 'orchestrator'))
@@ -72,8 +74,17 @@ class Tee:
 LOG = {'path': None, 'fh': None, 'console': None}
 
 
+def log_dir():
+    if os.name == 'nt':
+        return Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'ShramkoGogglesLink' / 'logs'
+    if sys.platform == 'darwin':
+        return Path.home() / 'Library' / 'Logs' / 'ShramkoGogglesLink'
+    return Path(os.environ.get('XDG_STATE_HOME') or (Path.home() / '.local' / 'state')) / \
+        'ShramkoGogglesLink' / 'logs'
+
+
 def start_log():
-    base = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'ShramkoGogglesLink' / 'logs'
+    base = log_dir()
     try:
         base.mkdir(parents=True, exist_ok=True)
         old = sorted(base.glob('run-*.log'))
@@ -172,6 +183,23 @@ def selfcheck():
             except BaseException as e:  # noqa: BLE001
                 print('INFO  USB link: %s' % e)
         print('INFO  DJI USB libraries on this PC: %s' % (', '.join(goggles_usb.libusb0_dlls()) or 'none (not needed)'))
+    else:
+        try:
+            g = goggles_usb.Goggles.open()
+            print('PASS  goggles on USB: %s' % g.driver)
+            try:
+                info = g.detect()
+                print('      model=%s firmware=%s' % (info.get('model'), info.get('firmware')))
+            except BaseException as e:  # noqa: BLE001
+                print('      (could not read model yet: %s)' % e)
+        except goggles_usb.NotConnected:
+            print('INFO  goggles: not connected right now (connect them and run the program)')
+        except BaseException as e:  # noqa: BLE001
+            if _usb_stack_missing(e):
+                ok = False      # a missing USB stack is a failed prerequisite, not a runtime state
+                print('FAIL  USB access not set up - install it with: pip3 install pyusb && brew install libusb')
+            else:
+                print('INFO  goggles USB: %s' % e)
     print('selfcheck: %s' % ('PASS' if ok else 'FAIL'))
     return 0 if ok else 1
 
@@ -261,6 +289,14 @@ def restore_usb():
 
 class Fatal(Exception):
     """A problem the person has to act on; the message says what to do."""
+
+
+def _usb_stack_missing(exc):
+    """True when pyusb or libusb is not installed (so there is no USB access at all)."""
+    if isinstance(exc, (ImportError, ModuleNotFoundError)):
+        return True
+    s = str(exc).lower()
+    return 'backend' in s or 'libusb' in s or "no module named 'usb'" in s
 
 
 HINT_AFTER_S = 12          # no goggles for this long: say what the PC sees and what to do
@@ -380,6 +416,147 @@ class AbsentWait:
 
 
 def reach_service_mode(adb, first=True):
+    """Bring the goggles into service (ADB) mode whatever state the computer and goggles are in."""
+    if os.name == 'nt':
+        return _reach_service_mode_windows(adb, first)
+    return _reach_service_mode_posix(adb, first)
+
+
+def _reach_service_mode_posix(adb, first=True):
+    """macOS / Linux path: reach the goggles over libusb (no driver binding needed).
+
+    Much simpler than Windows: there is no Plug-and-Play driver story to walk through. Either
+    libusb sees the goggles' DUML interface (stock mode) and we send the enable command, or adb
+    already sees them (service mode) and we are done. Everything else is a wait with a reason.
+    """
+    import goggles_usb
+    absent_since = None
+    said_waiting = False
+    hinted = False
+    last_remind = 0.0
+    silent_since = None
+    silent_line = 0.0
+    busy_rounds = 0
+    enable_fails = 0
+    while True:
+        if adb.find_goggles():
+            if said_waiting:
+                say('The goggles are ready.')
+            return
+        try:
+            g = goggles_usb.Goggles.open()
+        except goggles_usb.NotConnected:
+            now = time.monotonic()
+            if absent_since is None:
+                absent_since = now
+                say('Waiting for the goggles: switch DJI Goggles 3 on and connect them to this Mac '
+                    'with the USB-C cable...' if first and not said_waiting else
+                    'Waiting for the goggles to appear on USB again...')
+                said_waiting = True
+            waited = now - absent_since
+            if not hinted and waited >= HINT_AFTER_S:
+                hinted = True
+                last_remind = now
+                say()
+                say('No goggles on USB after %d seconds. What to do - leave the cable connected and put '
+                    'the goggles on:' % waited)
+                say('  1. Their screen stays dark: they are switched off (goggles that nobody wears fall\n'
+                    '     asleep and switch off after 10 minutes). Switch them on:\n'
+                    '     %s.' % POWER_ON)
+                say('  2. Their screen is lit, but this window still waits: switch the goggles off and on\n'
+                    '     again with the cable connected. Goggles that were switched on before the cable\n'
+                    '     went in keep their USB port in "phone" mode, and a computer does not see them.')
+                say('  3. Still nothing: the cable or the port. Use the USB-C cable from the goggles\' box (a\n'
+                    '     charge-only cable gives power and nothing else) and a port on the Mac itself, not a hub.')
+                say('This window keeps waiting and goes on by itself as soon as the goggles appear.')
+                say()
+            elif hinted and now - last_remind >= REMIND_EVERY_S:
+                last_remind = now
+                say('Still waiting for the goggles (%s).' % _ago(waited))
+            silent_since = None
+            time.sleep(1.5)
+            continue
+        except BaseException as e:  # noqa: BLE001
+            if _usb_stack_missing(e):
+                raise Fatal('The USB access library is not set up, so the goggles cannot be reached.\n'
+                            '  Install it:  pip3 install pyusb   and   brew install libusb\n'
+                            '  then run this program again.  (%s)' % e)
+            log_only('USB open failed: %r' % e)
+            time.sleep(1.5)
+            continue
+        absent_since = None
+        if said_waiting and not hinted:
+            say('Goggles found on USB.')
+        if g.adb_mode:
+            time.sleep(1.0)
+            continue
+        log_only('USB link: %s; interfaces: %s' % (g.driver, '; '.join(g.iface_summary)))
+        try:
+            info = g.detect()
+        except goggles_usb.UsbBusy as e:
+            busy_rounds += 1
+            log_only('USB link busy: %s' % e)
+            if busy_rounds == 1 or busy_rounds % 10 == 0:
+                say('Another program is using the goggles over USB. Close DJI Assistant 2 and any other DJI '
+                    'program - this window continues by itself.')
+            if busy_rounds > 150:
+                raise Fatal('Another program keeps the goggles busy. Close DJI Assistant 2, or restart the '
+                            'Mac, and run this program again.')
+            time.sleep(2.0)
+            continue
+        except goggles_usb.UsbGone:
+            time.sleep(1.0)
+            continue
+        busy_rounds = 0
+        if not info.get('handshake_ok'):
+            now = time.monotonic()
+            if silent_since is None:
+                silent_since = now
+                silent_line = 0.0
+                say('The goggles are connected but not answering yet (they may still be starting up). Waiting...')
+            quiet = now - silent_since
+            if quiet >= SILENT_HINT_S and not silent_line:
+                silent_line = now
+                say()
+                say('The goggles are on USB but have been silent for %d seconds.' % quiet)
+                say('  Most likely they are switched off and only charging: goggles that were left alone fall\n'
+                    '  asleep and switch off after 10 minutes, and off-but-charging still looks connected.\n'
+                    '  Switch them on: %s.\n'
+                    '  If they are on and show their normal view, switch them off and on again.' % POWER_ON)
+                say('This window keeps waiting and goes on by itself.')
+                say()
+            elif silent_line and now - silent_line >= REMIND_EVERY_S:
+                silent_line = now
+                say('Still no answer from the goggles (%s). Switch them on:\n  %s.' % (_ago(quiet), POWER_ON))
+            time.sleep(2.0)
+            continue
+        silent_since = None
+        model = info.get('model') or ('DJI goggles (%s)' % info.get('device_id'))
+        say('%s, firmware %s - turning on service mode (temporary, until the goggles are switched off)...'
+            % (model, info.get('firmware')))
+        if 'Goggles 3' not in model:
+            say('Note: this version is tested on DJI Goggles 3. Trying anyway.')
+        try:
+            ok = g.enable(log=lambda s: log_only('    ' + s))
+        except goggles_usb.UsbBusy:
+            continue
+        except goggles_usb.UsbGone:
+            ok = True              # the device dropped off USB mid-command: that is what enabling looks like
+        except RuntimeError as e:
+            enable_fails += 1
+            log_only('enable did not take: %s' % e)
+            if enable_fails > 20:
+                raise Fatal('The goggles did not answer the service-mode command.\n'
+                            '  Switch them off and on with the cable connected and run this program again.')
+            time.sleep(1.5)
+            continue
+        if not ok:
+            raise Fatal('The goggles refused the service-mode command (firmware %s).\n'
+                        '  Tell us the firmware version: %s' % (info.get('firmware'), ISSUES))
+        time.sleep(2.0)
+
+
+def _reach_service_mode_windows(adb, first=True):
     """Bring the goggles into service (ADB) mode whatever state the PC and goggles are in."""
     import goggles_usb
     import winpnp
@@ -543,8 +720,21 @@ def reach_service_mode(adb, first=True):
 
 def environment_report():
     lines = ['Shramko Goggles Link %s%s' % (__version__, ' (single file)' if getattr(sys, 'frozen', False) else ''),
-             'Windows: %s' % platform.platform(),
+             'OS: %s' % platform.platform(),
              'Processor: %s (%s logical cores)' % (platform.processor(), os.cpu_count())]
+    if os.name != 'nt':
+        try:
+            import goggles_usb
+            try:
+                g = goggles_usb.Goggles.open()
+                lines.append('Goggles on USB: %s' % g.driver)
+            except goggles_usb.NotConnected:
+                lines.append('Goggles on USB: not connected')
+            except BaseException as e:  # noqa: BLE001
+                lines.append('Goggles on USB: %r' % e)
+        except Exception as e:  # noqa: BLE001
+            lines.append('environment probe failed: %r' % e)
+        return '\n'.join(lines)
     if os.name == 'nt':
         try:
             import goggles_usb
@@ -571,6 +761,10 @@ def main():
         raise SystemExit(bind_winusb_elevated(argv[1:]))
     start_log()
     if '--restore-usb' in argv:
+        if os.name != 'nt':
+            say('--restore-usb only applies on Windows (it undoes the WinUSB driver binding). '
+                'On macOS nothing is installed, so there is nothing to undo.')
+            raise SystemExit(0)
         raise SystemExit(restore_usb())
     if '--selfcheck' in argv:
         raise SystemExit(selfcheck())
