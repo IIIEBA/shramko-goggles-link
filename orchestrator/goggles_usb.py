@@ -170,7 +170,12 @@ class Libusb0Link:
         try:
             return bytes(self.dev.read(self.ep_in, length, timeout=timeout_ms))
         except usb.core.USBError as e:
-            if e.errno == 110 or 'timeout' in str(e).lower() or getattr(e, 'backend_error_code', None) == -116:
+            # A read timeout just means "nothing yet". errno is 110 on Linux but 60 on macOS
+            # ("Operation timed out"), so check the exception type and both wordings.
+            msg = str(e).lower()
+            if (isinstance(e, getattr(usb.core, 'USBTimeoutError', ())) or e.errno in (60, 110)
+                    or 'timeout' in msg or 'timed out' in msg
+                    or getattr(e, 'backend_error_code', None) in (-116, -7)):
                 return b''
             raise UsbGone(str(e).strip())
 

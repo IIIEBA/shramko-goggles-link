@@ -808,34 +808,45 @@ def main():
     args.on_goggles_log = lambda line: log_only('[goggles] ' + line)
 
     rounds = 0
-    while True:
-        rounds += 1
-        reach_service_mode(adb, first=(rounds == 1))
-        say('Service mode is on. Installing the receiver in the goggles...')
-        try:
-            deploy.deploy(adb, log=log_only)
-        except (RuntimeError, SystemExit) as e:
-            if not adb.find_goggles() and rounds < 5:
-                say('The goggles went away during setup. Starting over...')
-                time.sleep(2)
-                continue
-            raise Fatal('Setting up the receiver in the goggles failed: %s\n'
-                        '  Switch the goggles off and on, connect them again and run this program again.\n'
-                        '  If it repeats, send us the report file named below - it has the firmware version.' % e)
-        say('Receiver is running. Starting the picture...')
-        try:
-            eyepiece_pc.run(args, log=say)
-            return
-        except eyepiece_pc.GogglesLost as e:
-            say()
-            say('The connection to the goggles ended (%s).' % e)
-            if '--once' in argv:
+    try:
+        while True:
+            rounds += 1
+            reach_service_mode(adb, first=(rounds == 1))
+            if deploy.already_deployed(adb):
+                say('The receiver is already running in the goggles - reconnecting...')
+                adb.forward(deploy.EP_PORT)
+            else:
+                say('Service mode is on. Installing the receiver in the goggles...')
+                try:
+                    deploy.deploy(adb, log=log_only)
+                except (RuntimeError, SystemExit) as e:
+                    if not adb.find_goggles() and rounds < 5:
+                        say('The goggles went away during setup. Starting over...')
+                        time.sleep(2)
+                        continue
+                    raise Fatal('Setting up the receiver in the goggles failed: %s\n'
+                                '  Switch the goggles off and on, connect them again and run this program again.\n'
+                                '  If it repeats, send us the report file named below - it has the firmware '
+                                'version.' % e)
+            say('Receiver is running. Starting the picture...')
+            try:
+                eyepiece_pc.run(args, log=say)
                 return
-            say('Leave this window open: the picture comes back by itself when the goggles are there again.')
-            time.sleep(3)
-        except eyepiece_pc.StreamError as e:
-            raise Fatal('%s\n  This PC could not encode the screen. Update the graphics driver and run this '
-                        'program again.' % e)
+            except eyepiece_pc.GogglesLost as e:
+                say()
+                say('The connection to the goggles ended (%s).' % e)
+                if '--once' in argv:
+                    return
+                say('Leave this window open: the picture comes back by itself when the goggles are there again.')
+                time.sleep(3)
+            except eyepiece_pc.StreamError as e:
+                raise Fatal('%s\n  This PC could not encode the screen. Update the graphics driver and run '
+                            'this program again.' % e)
+    finally:
+        # When the program is really stopping (Ctrl+C or a normal end), tell the goggles to
+        # repaint their own view instead of holding the last frame frozen. Harmless if they are
+        # already gone. This does NOT run between reconnect attempts, only on a true exit.
+        deploy.restore_goggles(adb, log=log_only)
 
 
 def _owns_console():
