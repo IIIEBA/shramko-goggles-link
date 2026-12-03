@@ -1,7 +1,7 @@
 # Shramko Goggles Link — SteamOS / Linux
 
-Mirror the screen of a Steam Machine, Steam Deck or another Linux PC into **DJI Goggles 3** over USB,
-with head tracking. The goggle-side code and the USB / deploy code are the same as on Windows and
+Mirror the screen of a Steam Machine, Steam Deck or another Linux PC into **DJI Goggles 3** (with head tracking) or, experimentally,
+**Goggles 2 / Integra** over USB. The goggle-side code and the USB / deploy code are the same as on Windows and
 macOS; only the PC side is new: screen grab with ffmpeg's **kmsgrab** (or **x11grab**) and H.264
 encoding on the graphics card through **VAAPI** (or x264 on the processor).
 
@@ -24,7 +24,7 @@ cd shramko-goggles-link
 bash steamos/setup.sh
 ```
 
-The script installs nothing into the read-only system image. It creates `.venv` (pyusb), downloads
+The script installs nothing into the read-only system image. It creates `.venv` (pyusb, and PySide6 for the app window), downloads
 `adb` when the system has none, adds the app entry, and asks before two steps that need `sudo`
 (on SteamOS set a password first with `passwd`):
 
@@ -42,8 +42,10 @@ After a SteamOS update that changes ffmpeg or Python, run `bash steamos/setup.sh
 2. **Desktop Mode:** open "Shramko Goggles Link" from the application menu.
    **Game Mode:** in Desktop Mode right-click that entry > "Add to Steam" once; then start it from
    Library > Non-Steam, press the Steam button and switch to your simulator. The stream keeps running.
-3. Choose **My screen** or **Test pattern**. While streaming the dialog offers **Restart**, **Zoom**
-   (whole screen / 1.5x / 2x) and **Stop**; Stop returns the goggles to their normal view.
+3. Pick **This screen** or **Test pattern**, a zoom, then **Start**. With a controller: D-pad moves,
+   A chooses, B stops. Stop returns Goggles 3 to their normal view. On Goggles 2 / Integra open
+   **More > DJI Virtual Flight** in the goggles; leave it to get the normal view back.
+   (Without PySide6 the app shows plain dialogs with the same choices.)
 4. If the streamer ends by itself, a dialog shows its last lines. Full output: `/tmp/goggles-stream.log`;
    the app's own log: `/tmp/goggles-app.log`.
 
@@ -64,11 +66,14 @@ Head tracking goes to UDP 4242 (opentrack), as on the other systems.
    the goal. Run `.venv/bin/python steamos/check_capture.py` again over ssh while the PC is in Game
    Mode: kmsgrab reads the display, so the result is the one for Game Mode.
 2. `.venv/bin/python steamos/goggles_link_steamos.py --detect` with the goggles on: it must name
-   DJI Goggles 3 and the firmware.
+   the model.
 3. `--source test`: a test pattern in the goggles proves USB, adb, deploy and the encoder.
 4. Then the screen.
 
 Known unknowns:
+
+- **Goggles 2 / Integra from Linux.** Their video path was run from macOS only. On Linux a kernel
+  driver may hold the goggles' USB interfaces; the log then says so.
 
 - **VAAPI and the goggles' decoder.** VAAPI writes an 8-bit `frame_num`; the goggles are known good
   with 4 bits. If the goggles get frames but show none, the sender switches to x264 by itself

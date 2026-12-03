@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SteamOS / Linux launcher for Shramko Goggles Link (DJI Goggles 3).
+"""SteamOS / Linux launcher for Shramko Goggles Link (DJI Goggles 3, Goggles 2 and Integra).
 
 The same flow as mac/goggles_link_mac.py (wait for the goggles on USB, temporary service mode, adb,
 deploy the receiver, stream); the launcher itself is shared. What is Linux-only lives here:

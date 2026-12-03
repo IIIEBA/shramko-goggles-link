@@ -216,3 +216,101 @@ def test_flow_without_goggles_quits_without_starting(tmp_path):
     app.restore = lambda: restored.append(1)
     app.run()
     assert started == [] and restored == []
+
+
+# ---- the window's model (steamos/goggles_gui.py): no Qt needed -------------------------------------
+def _gui():
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'steamos'))
+    import goggles_gui
+    return goggles_gui
+
+
+class _Proc:
+    pid = 99999999
+
+    def __init__(self):
+        self.code = None
+
+    def poll(self):
+        return self.code
+
+    def wait(self, timeout=None):
+        return self.code
+
+
+def _model(tmp_path, nodes=('/dev/bus/usb/001/004',), denied=()):
+    g = _gui()
+    started = []
+
+    def popen(cmd, **_kw):
+        started.append(cmd)
+        return _Proc()
+    m = g.Model(popen=popen, usb_nodes=lambda: list(nodes), access=lambda n: list(denied),
+                stream_log=str(tmp_path / 'stream.log'))
+    m.tick()
+    return g, m, started
+
+
+def test_gui_focus_moves_like_a_dpad(tmp_path):
+    _g, m, _ = _model(tmp_path)
+    assert m.focus == 'main'
+    m.move(0, 1)
+    assert m.focus == 'quit'
+    m.move(0, -1)
+    m.move(0, -1)
+    assert m.focus == 'zoom1.5'                       # the one straight above Start
+    m.move(-1, 0)
+    m.move(-1, 0)
+    assert m.focus == 'test'
+    m.move(-1, 0)
+    assert m.focus == 'desktop'
+    m.move(-1, 0)
+    assert m.focus == 'desktop'                       # nothing further left: stays
+    m.activate('test')
+    assert 'zoom1.5' not in m.items()                 # zoom is for the screen only
+
+
+def test_gui_start_stop_and_command(tmp_path):
+    g, m, started = _model(tmp_path)
+    m.activate('zoom1.5')
+    m.activate('main')
+    assert started == [[g.PYTHON, g.LAUNCHER, '--source', 'desktop', '--zoom', '1.5']]
+    assert m.streaming() and m.items() == ['main', 'quit'] and m.main_label() == 'Stop'
+    (tmp_path / 'stream.log').write_text('MODEL: DJI Goggles 2 | path=bridge\n')
+    m.tick()
+    assert 'Open More > DJI Virtual Flight' in m.status_text()
+    m.back()                                          # B stops
+    assert m.stopping and m.main_label() == 'Stopping…'
+    m.proc.code = 0
+    m.tick()
+    assert not m.streaming() and m.failure is None and m.status_text().startswith('Stopped.')
+
+
+def test_gui_streamer_that_ends_by_itself_opens_the_panel(tmp_path):
+    _g, m, started = _model(tmp_path)
+    m.activate('main')
+    (tmp_path / 'stream.log').write_text('Goggles not found on USB.\n')
+    m.proc.code = 1
+    m.tick()
+    assert m.failure[0] == 'Check the goggles connection' and m.items() == ['again', 'close']
+    assert m.focus == 'again'
+    m.activate()
+    assert len(started) == 2 and m.failure is None
+
+
+def test_gui_status_without_goggles_and_without_access(tmp_path):
+    _g, m, _ = _model(tmp_path, nodes=())
+    assert m.status_text().startswith('Connect Goggles 3, Goggles 2 or Integra')
+    _g, m, _ = _model(tmp_path, denied=('/dev/bus/usb/001/004',))
+    assert 'steamos/setup.sh' in m.status_text()
+
+
+def test_gui_controller_events():
+    g = _gui()
+    pad = g.Pad()
+    ev = g.JS_EVENT.pack
+    data = (ev(0, 1, g.JS_BUTTON | g.JS_INIT, 0) +     # the state at open: not a press
+            ev(0, 32767, g.JS_AXIS, 6) + ev(0, 32767, g.JS_AXIS, 6) + ev(0, 0, g.JS_AXIS, 6) +
+            ev(0, -32767, g.JS_AXIS, 7) + ev(0, 1, g.JS_BUTTON, 0) + ev(0, 0, g.JS_BUTTON, 0) +
+            ev(0, 1, g.JS_BUTTON, 1))
+    assert pad.feed(data) == ['right', 'up', 'a', 'b']

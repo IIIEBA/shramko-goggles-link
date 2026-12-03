@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Goggles: dialog-driven app for SteamOS / Linux (DJI Goggles 3), the twin of mac/menubar_app.py.
+"""Goggles: dialog-driven app for SteamOS / Linux, the fallback of steamos/goggles_gui.py when PySide6 is missing.
 
 A few zenity dialogs: it checks for the goggles, starts / stops the stream of this screen into them,
 and shows the streamer's last lines when it ends by itself. The real work is done by
@@ -177,7 +177,7 @@ class App:
         while True:
             if not self.connected():
                 if self.ask('No goggles detected',
-                            'Plug the DJI Goggles 3 into this PC with a data cable and power them on, '
+                            'Plug the goggles into this PC with a data cable and power them on, '
                             'then choose "Check again".', ['Check again', 'Quit']) == 0:
                     continue
                 return
@@ -191,7 +191,8 @@ class App:
             while True:
                 j = self.ask_while_streaming(
                     'Streaming to goggles',
-                    'Sending %s to your DJI Goggles 3. The first start takes about 10 seconds.\n\n'
+                    'Sending %s to the goggles. The first start takes about 10 seconds.\n'
+                    'Goggles 2 / Integra: open More > DJI Virtual Flight.\n\n'
                     'Zoom: %s\n\nChoose Stop when you are done.' % (what, ZOOM_LABELS[self.zoom]),
                     ['Restart', 'Zoom', 'Stop'])     # closing the dialog means Stop
                 if j == DIED:

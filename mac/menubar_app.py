@@ -28,7 +28,7 @@ from AppKit import (NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicat
                     NSTextAlignmentCenter, NSView, NSWindow, NSWorkspace, NSZeroRect)
 from Foundation import NSURL, NSObject, NSString, NSTimer
 from PyObjCTools import AppHelper
-from stream_messages import failure_message
+from stream_messages import failure_message, stream_status
 
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON = str(ROOT / '.venv' / 'bin' / 'python')        # uv venv runs the actual streamer
@@ -115,45 +115,6 @@ def _log(*a):
 
 
 # ---- what can be streamed --------------------------------------------------------------------------
-def stream_status(lines):
-    """One line for the window from what the streamer has printed so far."""
-    step = ''
-    for ln in lines:
-        t = ln.strip()
-        if t.startswith('PICTURE IN GOGGLES') or t.startswith('send '):
-            step = 'The picture is in the goggles.'
-        elif t.startswith(('VIDEO SENT:', 'BRIDGE STATS:')):
-            step = 'Video is being sent. Check the picture in the goggles.'
-        elif t.startswith('MODEL:'):
-            model = t.split('|')[0].removeprefix('MODEL:').strip()
-            step = model + (' connected. Open More > DJI Virtual Flight.' if 'path=bridge' in t else ' connected. Setting up…')
-        elif t.startswith('ACTION:'):
-            step = t.removeprefix('ACTION:').strip()
-        elif t.startswith('ADAPTING:'):
-            step = 'Adjusting the video to fit these goggles. Please wait…'
-        elif t.startswith('RECOVERING:'):
-            step = 'Reconnecting to the selected window. Please wait…'
-        elif t.startswith('Virtual Flight connected:'):
-            step = 'Virtual Flight connected. Starting the video…'
-        elif t.startswith('Starting stock video:'):
-            step = 'Open More > DJI Virtual Flight. Waiting for the goggles…'
-        elif t.startswith('The goggles disconnected'):
-            step = 'Reconnect the goggles, then reopen More > DJI Virtual Flight.'
-        elif t.startswith('Waiting for the goggles on USB'):
-            step = 'Connect a data cable, then switch the goggles on. For Goggles 2 / Integra, use USB-A to USB-C.'
-        elif t.startswith('The goggles are connected but not answering') or t.startswith('The goggles are on USB but'):
-            step = 'Waiting for the goggles to answer. Are they switched on?'
-        elif t.startswith('Enabling temporary service mode') or t.startswith('Waiting for adb'):
-            step = 'Turning on service mode…'
-        elif t[:1] == '[' and t[2:5] == '/6]':
-            step = 'Setting up the goggles, step %s of 6. This can take a minute.' % t[1]
-        elif t.startswith('Already in service mode') or t.startswith('Goggles already set up'):
-            step = 'Goggles already set up…'
-        elif t.startswith('Choosing how to grab') or t.startswith('Streaming with') or t.startswith('try '):
-            step = 'Starting the video…'
-    return step or 'Looking for the goggles…'
-
-
 def read_status(path=None):
     try:
         with open(path or STREAM_LOG, 'r', errors='replace') as f:

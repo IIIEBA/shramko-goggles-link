@@ -36,9 +36,12 @@ for need in h264_vaapi libx264; do
 done
 ffmpeg -hide_banner -devices 2>/dev/null | grep -q kmsgrab || echo "NOTE: this ffmpeg has no kmsgrab (screen grab in Game Mode)."
 
-say "Python environment (.venv with pyusb)"
+say "Python environment (.venv with pyusb and PySide6)"
 python3 -m venv .venv
 ./.venv/bin/python -m pip install -q --disable-pip-version-check pyusb
+# the app window (Qt, about 90 MB); without it the app falls back to plain dialogs
+./.venv/bin/python -m pip install -q --disable-pip-version-check PySide6-Essentials \
+  || echo "NOTE: PySide6 could not be installed: the app will use plain dialogs (zenity) instead of its window."
 ./.venv/bin/python -c "import usb.backend.libusb1 as b; assert b.get_backend() is not None, 'libusb-1.0 not found on this system'; print('pyusb + libusb-1.0 ok')"
 
 say "adb"
@@ -95,7 +98,7 @@ cat > "$APPS/shramko-goggles-link.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Shramko Goggles Link
-Comment=Mirror this screen into DJI Goggles 3 over USB
+Comment=Mirror this screen into DJI Goggles 3, Goggles 2 or Integra over USB
 Exec="$REPO/steamos/goggles.sh"
 Icon=$REPO/packaging/icon/shramko-goggles-link.png
 Terminal=false
