@@ -39,17 +39,25 @@ from health import IDLE_TEXT, THUMB_H, THUMB_W, HealthMonitor, IdleWatch, make_p
 
 WIDTH, HEIGHT = 1920, 1080
 IS_MAC = sys.platform == 'darwin'
-ALL_ENCODERS = ['h264_nvenc', 'h264_amf', 'h264_qsv', 'h264_videotoolbox', 'libx264']
-ALL_CAPTURES = ['ddagrab', 'gdigrab', 'avfoundation', 'sck']
+IS_LINUX = sys.platform.startswith('linux')
+ALL_ENCODERS = ['h264_nvenc', 'h264_amf', 'h264_qsv', 'h264_videotoolbox', 'h264_vaapi', 'libx264']
+ALL_CAPTURES = ['ddagrab', 'gdigrab', 'avfoundation', 'sck', 'kmsgrab', 'x11grab']
 # 'sck' (macOS): the native helper macos-native/sgl-capture (ScreenCaptureKit + VideoToolbox in one
 # process, no ffmpeg). It is the only grabber that can take a single window; it is used when asked for
 # (--window, or --capture sck), the default on a Mac stays avfoundation.
 SCK_ENCODER = 'h264_videotoolbox'
 # macOS: Apple's hardware encoder (VideoToolbox) first, then the processor. Screen via AVFoundation.
-ENCODERS = ['h264_videotoolbox', 'libx264'] if IS_MAC else ['h264_nvenc', 'h264_amf', 'h264_qsv', 'libx264']
+# Linux / SteamOS: the graphics card through VAAPI first, then the processor. Screen via kmsgrab (the
+# picture the display gets: works in SteamOS Game Mode and on Wayland), then x11grab (an X11 desktop).
+if IS_MAC:
+    ENCODERS, CAPTURES = ['h264_videotoolbox', 'libx264'], ['avfoundation']
+elif IS_LINUX:
+    ENCODERS, CAPTURES = ['h264_vaapi', 'libx264'], ['kmsgrab', 'x11grab']
+else:
+    ENCODERS, CAPTURES = ['h264_nvenc', 'h264_amf', 'h264_qsv', 'libx264'], ['ddagrab', 'gdigrab']
 ENCODER_NAMES = {'h264_nvenc': 'NVIDIA', 'h264_amf': 'AMD', 'h264_qsv': 'Intel',
-                 'h264_videotoolbox': 'Apple VideoToolbox', 'libx264': 'processor (x264)'}
-CAPTURES = ['avfoundation'] if IS_MAC else ['ddagrab', 'gdigrab']
+                 'h264_videotoolbox': 'Apple VideoToolbox', 'h264_vaapi': 'graphics card (VAAPI)',
+                 'libx264': 'processor (x264)'}
 SOFTWARE_FPS = 50          # x264 on the processor: 50 divides the ~100 Hz panel evenly and is what most PCs keep up with
 ALLOWED_FPS = (50, 100)    # the panel runs about 100 Hz: only 50 and 100 divide it evenly
 
@@ -121,6 +129,14 @@ def _encoder_args(encoder, fps, mbit, keyframe_s, x264_threads=1):
         return (['-c:v', 'h264_videotoolbox', '-realtime', '1', '-prio_speed', '1', '-allow_sw', '0',
                  '-constant_bit_rate', '1', '-profile:v', 'high', '-level:v', '5.1'] + rate +
                 ['-bf', '0', '-max_ref_frames', '1', '-bsf:v', 'h264_metadata=aud=insert'] + gop)
+    if encoder == 'h264_vaapi':
+        # LINUX PORT - UNTESTED ON GOGGLES. Mesa (AMD, Intel) through VAAPI: no B-frames, one reference,
+        # constant bitrate, an IDR every period. The AUD comes from the h264_metadata bitstream filter,
+        # so it does not depend on the driver packing headers. VAAPI writes an 8-bit frame_num (the
+        # goggles are known good with 4 bits): if they stay blind, the launcher falls back to libx264.
+        return (['-c:v', 'h264_vaapi', '-rc_mode', 'CBR', '-profile:v', 'high', '-level:v', '5.1'] + rate +
+                ['-bf', '0', '-refs', '1', '-idr_interval', '0', '-async_depth', '1',
+                 '-bsf:v', 'h264_metadata=aud=insert'] + gop)
     if encoder == 'libx264':
         # threads=1: with -tune zerolatency x264 uses sliced threads, one slice per thread, and the
         # goggles' decoder wants one slice per frame. 8x8dct=1: ultrafast switches it off, which
@@ -153,6 +169,33 @@ def sck_command(fps, mbit, display, keyframe_s, frames=0, zoom=1.0, window=0):
     return cmd
 
 
+def drm_card(env=None, sysfs='/sys/class/drm'):
+    """(card device, render device) for kmsgrab and VAAPI on Linux.
+
+    SHRAMKO_DRM_CARD (e.g. /dev/dri/card1) wins; else the first card with a connected output; else card0.
+    The render node is the one of the same graphics card."""
+    env = os.environ if env is None else env
+    root = Path(sysfs)
+    card = env.get('SHRAMKO_DRM_CARD') or ''
+    if not card:
+        try:
+            for st in sorted(root.glob('card[0-9]*-*/status')):
+                if st.read_text().strip() == 'connected':
+                    card = '/dev/dri/' + st.parent.name.split('-')[0]
+                    break
+        except OSError:
+            pass
+    card = card or '/dev/dri/card0'
+    render = env.get('SHRAMKO_DRM_RENDER') or ''
+    if not render:
+        try:
+            nodes = sorted((root / Path(card).name / 'device' / 'drm').glob('renderD*'))
+            render = '/dev/dri/' + nodes[0].name if nodes else ''
+        except OSError:
+            pass
+    return card, render or '/dev/dri/renderD128'
+
+
 def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
                     encoder='h264_nvenc', capture='ddagrab', out='pipe:1', zoom=1.0, x264_threads=1, window=0):
     """Full ffmpeg command: grab the screen, fit it into 1920x1080, encode, write raw H.264.
@@ -167,9 +210,32 @@ def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
     fit = (crop + 'scale=%d:%d:force_original_aspect_ratio=decrease:flags=bicubic,'
            'pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=nv12' % (WIDTH, HEIGHT, WIDTH, HEIGHT))
     cmd = [ffmpeg, '-hide_banner', '-nostdin', '-loglevel', 'error']
+    # VAAPI encodes pictures that live on the graphics card: every filter chain below ends in system
+    # memory (nv12), and `up` puts the finished 1920x1080 picture back on the card for the encoder.
+    up = ''
+    if encoder == 'h264_vaapi':
+        cmd += ['-init_hw_device', 'vaapi=va:' + drm_card()[1], '-filter_hw_device', 'va']
+        up = ',hwupload'
     if source == 'test':
         cmd += ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=%dx%d:rate=%d' % (WIDTH, HEIGHT, fps),
-                '-vf', 'format=nv12']
+                '-vf', 'format=nv12' + up]
+    elif capture == 'kmsgrab':
+        # Linux: the picture the display controller shows (whole screen, any compositor: gamescope in
+        # SteamOS Game Mode, Wayland, X11). ffmpeg needs CAP_SYS_ADMIN for it (steamos/setup.sh makes a
+        # copy of ffmpeg that has it). No mouse pointer: it is on its own plane. The picture is scaled
+        # on the graphics card (a 4K screen at 100 fps is too much to copy first), then fetched as
+        # 1080p; zoom scales it larger and cuts the centre out. `display` is not used: the first
+        # active plane is taken.
+        z = max(zoom, 1.0)
+        cmd += ['-device', drm_card()[0], '-f', 'kmsgrab', '-framerate', str(fps), '-i', '-', '-vf',
+                'hwmap=derive_device=vaapi,scale_vaapi=w=%d:h=%d:format=nv12:force_original_aspect_ratio=decrease'
+                ':force_divisible_by=2,hwdownload,format=nv12,crop=min(iw\\,%d):min(ih\\,%d),'
+                'pad=%d:%d:(ow-iw)/2:(oh-ih)/2%s'
+                % (round(WIDTH * z / 2) * 2, round(HEIGHT * z / 2) * 2, WIDTH, HEIGHT, WIDTH, HEIGHT, up)]
+    elif capture == 'x11grab':
+        # Linux, X11 desktop only (on Wayland it shows just the X11 windows, or black).
+        cmd += ['-f', 'x11grab', '-framerate', str(fps), '-draw_mouse', '1',
+                '-i', os.environ.get('DISPLAY') or ':0', '-vf', fit + up]
     elif capture == 'avfoundation':
         # macOS screen grab. Needs Screen Recording permission for Terminal (System Settings >
         # Privacy & Security > Screen Recording). `display` picks the screen: 0 = main display.
@@ -370,6 +436,16 @@ class KeepAwake:
                 self.proc = self.popen(['caffeinate', '-d', '-i', '-w', str(os.getpid())])
                 self.held = True
                 self.log('Keeping the display and the Mac awake while streaming.')
+            except OSError:
+                pass
+        elif IS_LINUX and shutil.which('systemd-inhibit'):
+            try:
+                # holds the lock for as long as the inner command lives; that one ends with this process
+                self.proc = self.popen(['systemd-inhibit', '--what=idle:sleep', '--who=Shramko Goggles Link',
+                                        '--why=streaming to the goggles', 'tail', '--pid=%d' % os.getpid(),
+                                        '-f', '/dev/null'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.held = True
+                self.log('Keeping the PC awake while streaming.')
             except OSError:
                 pass
         return self
@@ -1005,7 +1081,7 @@ def parse_args(argv=None):
     p.add_argument('--host', default='127.0.0.1')
     p.add_argument('--port', type=int, default=ep.EP_PORT)
     p.add_argument('--source', choices=('desktop', 'test'), default='desktop')
-    p.add_argument('--display', type=int, default=0, help='monitor index (ddagrab on Windows, avfoundation screen on macOS)')
+    p.add_argument('--display', type=int, default=0, help='monitor index (ddagrab on Windows, avfoundation screen on macOS; not used on Linux)')
     p.add_argument('--window', type=int, default=0,
                    help='macOS: stream one window instead of the screen (its ID, from '
                         '`macos-native/sgl-capture --list`); uses the native capture helper')
